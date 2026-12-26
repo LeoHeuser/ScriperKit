@@ -107,7 +107,7 @@ The run ends with the number of screenshots and of images to check. It exits wit
 
 ### Finished store images
 
-An app that keeps renders of its devices gets more than screenshots: each one is set into its render, a 3D scene exported from Spline with the device's screen in a key color, together with a headline in that language. The result in `App Store/` of the export folder is ready to upload: JPEGs, numbered in the order of the scenes.
+An app that keeps renders of its devices gets more than screenshots: each one is set into its render, a 3D scene exported from Spline with the device's screen in a key color, together with a headline in that language, or a text for each tile of a grid. The result in `App Store/` of the export folder is ready to upload: JPEGs, numbered in the order of the scenes.
 
 ```
 MyApp/

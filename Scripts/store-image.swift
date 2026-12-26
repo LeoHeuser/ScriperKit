@@ -1,4 +1,4 @@
-// Puts one screenshot and one headline into a render: the picture of a device, exported from
+// Puts one screenshot and its texts into a render: the picture of a device, exported from
 // Spline, whose screen is filled with one flat key color. Compiled once per run by screenshots.sh.
 // See "Store images" in Documentation/ScriperKit.md.
 //
@@ -8,9 +8,13 @@
 //
 // Usage:
 //   store-image <render.png> <screenshot.png> <output.jpg | output.png>
-//     [--headline <text>] [--font <file>] [--weight <100…900>] [--color <rrggbb>]
+//     [--headline <text>] [--text "<x> <y> <width> <height> <size>|<text>"]…
+//     [--font <file>] [--weight <100…900>] [--color <rrggbb>]
+//   --headline sets its text into the standard box at the top. --text sets one into a box of its
+//   own and may be repeated: left edge, top edge, width, and largest height as shares of the
+//   image, and the text size as a share of the image width.
 //   The output is a JPEG or a PNG by its file name, never with an alpha channel.
-//   Exits 1 when the render holds no key-colored screen.
+//   Exits 1 when the render holds no key-colored screen, or a text does not fit its box.
 
 import CoreGraphics
 import CoreText
@@ -27,6 +31,9 @@ let keyColor: (r: Double, g: Double, b: Double) = (255, 0, 255)
 let keyRange = 200.0
 /// From this share of key on, a pixel belongs to the screen when its edges are measured.
 let solidKey = 0.6
+/// How many pixels from the solid key a pixel may lie to count as the soft edge of the screen.
+/// Renders mix over one; the second leaves room for a softer export.
+let keyEdgeWidth = 2
 /// The part of each screen edge its line is measured on, as a share of the edge trimmed at both
 /// ends: the rounded corners lie outside it.
 let edgeTrim = 0.22
@@ -34,14 +41,12 @@ let edgeTrim = 0.22
 /// the screen pushed out of place.
 let fitKeepShare = 0.67
 let fitRounds = 4
-/// The headline's box, as shares of the image: left edge, top edge, width, and largest height.
-let headlineBox = (x: 0.085, y: 0.055, width: 0.83, maxHeight: 0.125)
-/// The headline's size as a share of the image width, and how far it may shrink to fit its box
-/// in a language with longer words.
-let headlineSize = 0.074
-let headlineMinimumScale = 0.5
-let headlineShrinkStep = 0.96
-let headlineLineHeight = 1.08
+/// Where the headline goes.
+let headlineBox = TextBox(x: 0.085, y: 0.055, width: 0.83, maxHeight: 0.125, size: 0.074)
+/// How far a text may shrink to fit its box in a language with longer words.
+let textMinimumScale = 0.5
+let textShrinkStep = 0.96
+let textLineHeight = 1.08
 /// Quality of a store image written as JPEG, 0 to 1. High enough that small interface text
 /// shows no artifacts, at about a fifth of the size of the same image as PNG.
 let jpegQuality = 0.92
@@ -128,6 +133,22 @@ func keyShare(of render: Bitmap) -> [Double] {
         share[index] = min(max((min(red, blue) - green) / keyRange, 0), 1)
     }
     return share
+}
+
+/// Keeps the partly key pixels along the edge of the screen only. A color that holds a little of
+/// the key, such as the red of a button in front of the screen, would otherwise let the
+/// screenshot shine through.
+func keepingEdges(of share: [Double], width: Int, height: Int) -> [Double] {
+    var kept = share
+    for y in 0..<height {
+        for x in 0..<width where share[y * width + x] > 0 && share[y * width + x] <= solidKey {
+            let rows = max(y - keyEdgeWidth, 0)...min(y + keyEdgeWidth, height - 1)
+            let columns = max(x - keyEdgeWidth, 0)...min(x + keyEdgeWidth, width - 1)
+            let isEdge = rows.contains { row in columns.contains { share[row * width + $0] > solidKey } }
+            if !isEdge { kept[y * width + x] = 0 }
+        }
+    }
+    return kept
 }
 
 /// The columns of the screen nearest the middle. A neighboring device can reach into the frame
@@ -238,7 +259,7 @@ func projection(from corners: [CGPoint], to size: CGSize) -> [Double]? {
 
 func compose(render: Bitmap, screenshot: CGImage) -> Bitmap? {
     let width = render.width, height = render.height
-    var share = keyShare(of: render)
+    var share = keepingEdges(of: keyShare(of: render), width: width, height: height)
     guard let columns = middleScreenColumns(share: share, width: width, height: height),
           let corners = screenCorners(share: share, columns: columns, width: width, height: height) else { return nil }
     // Key outside the middle screen stays as it is: it belongs to a neighboring device.
@@ -280,11 +301,30 @@ func compose(render: Bitmap, screenshot: CGImage) -> Bitmap? {
     return output
 }
 
-// MARK: - Headline
+// MARK: - Texts
 
-/// The headline's font at a size: the given file at the given weight, or the system's bold face.
+/// The place of one text: left edge, top edge, width, and largest height as shares of the image,
+/// and the text size as a share of the image width.
+struct TextBox {
+    let x, y, width, maxHeight, size: Double
+}
+
+extension TextBox {
+    /// Reads "<x> <y> <width> <height> <size>". `nil` for anything else, and for a box that
+    /// reaches out of the image, where its text would be cut off.
+    init?(_ description: some StringProtocol) {
+        let values = description.split(separator: " ").map { Double($0) ?? .nan }
+        // A box may end exactly at the edge, which adding shares misses by a rounding error.
+        let edge = 1 + 1e-9
+        guard values.count == 5, values.allSatisfy({ $0.isFinite && $0 >= 0 }), values[4] > 0,
+              values[0] + values[2] <= edge, values[1] + values[3] <= edge else { return nil }
+        self.init(x: values[0], y: values[1], width: values[2], maxHeight: values[3], size: values[4])
+    }
+}
+
+/// The font of a text at a size: the given file at the given weight, or the system's bold face.
 /// Core Text fills in other fonts for scripts the face does not cover.
-func headlineFont(file: String?, weight: Double, size: CGFloat) -> CTFont {
+func textFont(file: String?, weight: Double, size: CGFloat) -> CTFont {
     if let file,
        let descriptors = CTFontManagerCreateFontDescriptorsFromURL(URL(fileURLWithPath: file) as CFURL) as? [CTFontDescriptor],
        let descriptor = descriptors.first {
@@ -298,14 +338,53 @@ func headlineFont(file: String?, weight: Double, size: CGFloat) -> CTFont {
     return CTFontCreateUIFontForLanguage(.emphasizedSystem, size, nil) ?? CTFontCreateWithName("Helvetica-Bold" as CFString, size, nil)
 }
 
-func drawHeadline(_ text: String, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor) {
-    let width = CGFloat(bitmap.width), height = CGFloat(bitmap.height)
-    let boxWidth = width * headlineBox.width, maxHeight = height * headlineBox.maxHeight
-    var size = width * headlineSize
-    let smallest = size * headlineMinimumScale
+/// The pieces of a text no line may break inside: words in most languages, single characters or
+/// small groups in Chinese and Japanese.
+func unbreakableParts(of text: String) -> [CFRange] {
+    let length = CFStringGetLength(text as CFString)
+    guard let tokenizer = CFStringTokenizerCreate(
+        nil, text as CFString, CFRange(location: 0, length: length), kCFStringTokenizerUnitLineBreak, nil
+    ) else { return [] }
+    var parts: [CFRange] = []
+    while !CFStringTokenizerAdvanceToNextToken(tokenizer).isEmpty {
+        parts.append(CFStringTokenizerGetCurrentTokenRange(tokenizer))
+    }
+    return parts
+}
 
-    func frame(at size: CGFloat) -> (setter: CTFramesetter, fit: CGSize) {
-        var lineHeight = CGFloat(headlineLineHeight)
+/// Binds the characters of each Korean word with an invisible word joiner. Korean puts spaces
+/// between its words, but Core Text would still end a line after any syllable, and between a
+/// syllable and a Latin letter or digit of the same word, as in "PDF로" and "10초".
+func keepingKoreanWords(in text: String) -> String {
+    func isSyllable(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
+    }
+    func isPartOfWord(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
+    }
+    var result = ""
+    for character in text {
+        if let previous = result.last,
+           (isSyllable(previous) && isPartOfWord(character)) || (isPartOfWord(previous) && isSyllable(character)) {
+            result.append("\u{2060}")
+        }
+        result.append(character)
+    }
+    return result
+}
+
+/// Draws a text into its box, smaller where it does not fit. Returns `false`, and draws nothing,
+/// when it does not fit at the smallest size either.
+func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor) -> Bool {
+    let width = CGFloat(bitmap.width), height = CGFloat(bitmap.height)
+    let boxWidth = width * textBox.width, maxHeight = height * textBox.maxHeight
+    var size = width * textBox.size
+    let smallest = size * textMinimumScale
+    let text = keepingKoreanWords(in: text)
+    let parts = unbreakableParts(of: text)
+
+    func frame(at size: CGFloat) -> (setter: CTFramesetter, height: CGFloat, fits: Bool) {
+        var lineHeight = CGFloat(textLineHeight)
         var alignment = CTTextAlignment.natural
         let style = withUnsafeBytes(of: &lineHeight) { lineHeightBytes in
             withUnsafeBytes(of: &alignment) { alignmentBytes in
@@ -316,31 +395,39 @@ func drawHeadline(_ text: String, into bitmap: inout Bitmap, fontFile: String?, 
             }
         }
         let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): headlineFont(file: fontFile, weight: weight, size: size),
+            NSAttributedString.Key(kCTFontAttributeName as String): textFont(file: fontFile, weight: weight, size: size),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style
         ]
-        let setter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let string = NSAttributedString(string: text, attributes: attributes)
+        let setter = CTFramesetterCreateWithAttributedString(string)
         let fit = CTFramesetterSuggestFrameSizeWithConstraints(
             setter, CFRange(), nil, CGSize(width: boxWidth, height: .greatestFiniteMagnitude), nil
         )
-        return (setter, fit)
+        // Core Text breaks a word wider than the box in the middle, without a hyphen.
+        let widestPart = parts.map { part in
+            let line = CTLineCreateWithAttributedString(string.attributedSubstring(from: NSRange(location: part.location, length: part.length)))
+            return CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+        }.max() ?? 0
+        return (setter, fit.height, fit.height <= maxHeight && widestPart <= boxWidth)
     }
 
-    // A language with longer words gets a smaller headline rather than one that runs into the
-    // device below it.
+    // A language with longer words gets a smaller text rather than one that runs into what
+    // stands next to it.
     var fitted = frame(at: size)
-    while fitted.fit.height > maxHeight, size > smallest {
-        size *= headlineShrinkStep
+    while !fitted.fits, size > smallest {
+        size *= textShrinkStep
         fitted = frame(at: size)
     }
+    guard fitted.fits else { return false }
     let box = CGRect(
-        x: width * headlineBox.x, y: height - height * headlineBox.y - fitted.fit.height,
-        width: boxWidth, height: fitted.fit.height
+        x: width * textBox.x, y: height - height * textBox.y - fitted.height,
+        width: boxWidth, height: fitted.height
     )
     bitmap.withContext { context in
         CTFrameDraw(CTFramesetterCreateFrame(fitted.setter, CFRange(), CGPath(rect: box, transform: nil), nil), context)
     }
+    return true
 }
 
 // MARK: - Run
@@ -360,21 +447,41 @@ func fail(_ message: String, code: Int32) -> Never {
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var options: [String: String] = [:]
+let knownOptions = ["--headline", "--text", "--font", "--weight", "--color"]
+/// The values of --text, the only option that may be repeated.
+var boxedTexts: [String] = []
 while let index = arguments.firstIndex(where: { $0.hasPrefix("--") }) {
+    // An unknown option would otherwise make an image that silently lacks what it asked for.
+    guard knownOptions.contains(arguments[index]) else { fail("Unknown option \(arguments[index])", code: 64) }
     guard index + 1 < arguments.count else { fail("Missing value for \(arguments[index])", code: 64) }
-    options[String(arguments[index].dropFirst(2))] = arguments[index + 1]
+    if arguments[index] == "--text" {
+        boxedTexts.append(arguments[index + 1])
+    } else {
+        options[String(arguments[index].dropFirst(2))] = arguments[index + 1]
+    }
     arguments.removeSubrange(index...(index + 1))
 }
 guard arguments.count == 3 else {
-    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--font <file>] [--weight <100…900>] [--color <rrggbb>]", code: 64)
+    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--text \"<x> <y> <width> <height> <size>|<text>\"]… [--font <file>] [--weight <100…900>] [--color <rrggbb>]", code: 64)
 }
 guard let renderImage = loadImage(arguments[0]) else { fail("Cannot read \(arguments[0])", code: 66) }
 guard let screenshot = loadImage(arguments[1]) else { fail("Cannot read \(arguments[1])", code: 66) }
 guard var output = compose(render: Bitmap(image: renderImage), screenshot: screenshot) else {
     fail("No key-colored screen in \(arguments[0])", code: 1)
 }
-if let headline = options["headline"], !headline.isEmpty {
-    let ink = options["color"].flatMap(color(fromHex:)) ?? CGColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
-    drawHeadline(headline, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink)
+var texts: [(box: TextBox, text: String)] = []
+if let headline = options["headline"] { texts.append((headlineBox, headline)) }
+for boxedText in boxedTexts {
+    let parts = boxedText.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+    guard parts.count == 2, let box = TextBox(parts[0]) else {
+        fail("Not a text box: \"\(boxedText)\". Expected \"<x> <y> <width> <height> <size>|<text>\", inside the image", code: 64)
+    }
+    texts.append((box, String(parts[1])))
+}
+let ink = options["color"].flatMap(color(fromHex:)) ?? CGColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+for (box, text) in texts where !text.isEmpty {
+    guard draw(text, in: box, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink) else {
+        fail("\"\(text)\" does not fit its box in \(arguments[2])", code: 1)
+    }
 }
 guard let result = output.opaqueImage, save(result, to: arguments[2]) else { fail("Cannot write \(arguments[2])", code: 73) }

@@ -3,7 +3,7 @@
 # Captures App Store screenshots from the real app in the Simulator, for every configured device,
 # store language, and scene, into ~/Downloads/<app>-SS-Export <date>/<device>/<language>/.
 # For an app that keeps renders of its devices, each screenshot is also set into its render with
-# its headline, as a finished store image in <export>/App Store/<device>/<language>/.
+# its texts, as a finished store image in <export>/App Store/<device>/<language>/.
 # See Documentation/ScriperKit.md.
 #
 # Usage, from the app's project root:
@@ -29,6 +29,15 @@ export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 SIMULATOR_PREFIX="ScriperKit"
 # The app reads the scene from this launch argument; LaunchScene.swift holds the same name.
 SCENE_ARGUMENT="-ScreenshotScene"
+# Where iOS notes which keyboard introductions a person has seen, and its name for each, such as
+# swipe typing and typing two scripts on one keyboard. Names and place are those of iOS 27.3. A
+# wrong one has no effect and gives no error, so take_scene checks for introductions as well.
+KEYBOARD_DOMAIN="com.apple.keyboard.preferences"
+KEYBOARD_INTRODUCTIONS=(
+  DidShowContinuousPathIntroduction MultilingualKeyboardTip
+  UIKeyboardDidShowInternationalInfoIntroduction DidShowGestureKeyboardIntroduction
+  DidShowInlineCompletionEducationTip KeyboardDidShowGenmojiTip KeyboardDidShowProductivityTutorial
+)
 # Attempts to launch the app while the home screen is still coming up after boot.
 LAUNCH_ATTEMPTS=15
 LAUNCH_RETRY_SECONDS=2
@@ -185,20 +194,30 @@ check_release_build() {
   fi
 }
 
-# Reads languages and device families from the built app and the simulator runtimes. Compiled once
-# and again only when its source changes; the stable Xcode builds it like the app.
-build_simulator_info() {
-  SIMULATOR_INFO="$WORK_DIR/simulator-info"
-  if [ ! -x "$SIMULATOR_INFO" ] || [ "$RUNNER_DIR/simulator-info.swift" -nt "$SIMULATOR_INFO" ]; then
+# Compiles one of the runner's Swift tools into WORK_DIR, with the stable Xcode like the app. The
+# source it was built from is kept next to it and compared, not its date: another checkout of
+# ScriperKit may hold an older version with a newer date.
+build_tool() {
+  local source="$RUNNER_DIR/$1.swift" tool="$WORK_DIR/$1"
+  if [ ! -x "$tool" ] || ! cmp -s "$source" "$tool.swift"; then
     mkdir -p "$WORK_DIR"
-    xcrun swiftc -O -o "$SIMULATOR_INFO" "$RUNNER_DIR/simulator-info.swift"
+    xcrun swiftc -O -o "$tool" "$source"
+    cp "$source" "$tool.swift"
   fi
 }
 
+# Reads languages and device families from the built app and the simulator runtimes.
+build_simulator_info() {
+  SIMULATOR_INFO="$WORK_DIR/simulator-info"
+  build_tool simulator-info
+}
+
 # Store images are made only for an app that keeps renders, so every other app runs as it always
-# has. A setup that cannot work as a whole, a headline font that is not there, is reported once
-# and switches the step off instead of failing on every image.
+# has. A setup that cannot work as a whole, a headline font that is not there, text boxes without
+# any texts, or a text box of an unknown scene, is reported once and switches the step off instead
+# of failing on every image.
 check_store_images() {
+  local entry scene
   STORE_IMAGES=false
   COMPOSED=0
   [ -d "$RENDERS_DIR" ] || return 0
@@ -207,11 +226,22 @@ check_store_images() {
     ISSUES=$((ISSUES + 1))
     return 0
   fi
+  # A misspelled scene would otherwise only leave its text out of the image.
+  for entry in ${TEXT_BOXES[@]+"${TEXT_BOXES[@]}"}; do
+    scene="${entry%%[.|]*}"
+    if [ ! -d "$HEADLINES_DIR" ]; then
+      echo "No store images: there are text boxes, but no texts for them in $HEADLINES_DIR. Check HEADLINES_DIR in $CONFIG" >&2
+      ISSUES=$((ISSUES + 1))
+      return 0
+    fi
+    if [[ " ${SCENES[*]} " != *" $scene "* ]]; then
+      echo "No store images: the text box \"${entry%%|*}\" names no scene of SCENES. Check TEXT_BOXES in $CONFIG" >&2
+      ISSUES=$((ISSUES + 1))
+      return 0
+    fi
+  done
   STORE_IMAGE="$WORK_DIR/store-image"
-  if [ ! -x "$STORE_IMAGE" ] || [ "$RUNNER_DIR/store-image.swift" -nt "$STORE_IMAGE" ]; then
-    mkdir -p "$WORK_DIR"
-    xcrun swiftc -O -o "$STORE_IMAGE" "$RUNNER_DIR/store-image.swift"
-  fi
+  build_tool store-image
   STORE_IMAGES=true
 }
 
@@ -228,14 +258,50 @@ headline_file() {
   return 1
 }
 
-# Sets each screenshot of a device and language into its render, with its headline. A device
+# Reads the texts of a scene in one language into SCENE_TEXTS, as arguments for the store image
+# tool: a text for each of the scene's boxes in TEXT_BOXES, or its headline when it has none. On a
+# missing or empty text, or a text that has no box, it fails and says so in TEXT_PROBLEM. Without a
+# headlines file there are none.
+read_scene_texts() {
+  local scene="$1" headlines="$2" entry key text names name boxes=" "
+  SCENE_TEXTS=()
+  TEXT_PROBLEM=""
+  [ -n "$headlines" ] || return 0
+  # Written this way because the Mac's bash 3.2 stops at a plain empty array.
+  for entry in ${TEXT_BOXES[@]+"${TEXT_BOXES[@]}"}; do
+    key="${entry%%|*}"
+    [ "${key%%.*}" = "$scene" ] || continue
+    boxes+="$key "
+    if ! text="$(plutil -extract "$key" raw -expect string -o - "$headlines" 2>/dev/null)" || [ -z "$text" ]; then
+      TEXT_PROBLEM="no text \"$key\" in $headlines"
+      return 1
+    fi
+    SCENE_TEXTS+=(--text "${entry#*|}|$text")
+  done
+  if [ "$boxes" != " " ]; then
+    names="$(plutil -extract "$scene" raw -expect dictionary -o - "$headlines")"
+    while IFS= read -r name; do
+      [[ "$boxes" == *" $scene.$name "* ]] && continue
+      TEXT_PROBLEM="no text box for \"$scene.$name\" of $headlines in TEXT_BOXES"
+      return 1
+    done <<< "$names"
+    return 0
+  fi
+  if ! text="$(plutil -extract "$scene" raw -expect string -o - "$headlines" 2>/dev/null)" || [ -z "$text" ]; then
+    TEXT_PROBLEM="no text \"$scene\" in $headlines"
+    return 1
+  fi
+  SCENE_TEXTS=(--headline "$text")
+}
+
+# Sets each screenshot of a device and language into its render, with its texts. A device
 # without a renders folder is not set up for store images and is left alone. Inside a folder that
 # exists, everything that keeps an image from being made is reported and counted: a store set
 # with a missing image must not pass unnoticed.
 compose_store_images() {
   local device_name="$1" folder="$2"
   local renders="$RENDERS_DIR/$device_name" output="$EXPORT_DIR/$STORE_FOLDER/$device_name/$folder"
-  local scene screenshot render headlines headline number=0 name
+  local scene screenshot render headlines number=0 name
   $STORE_IMAGES && [ -d "$renders" ] || return 0
   # Without a headlines folder the app wants images without text. With one, a language or scene
   # that has no headline is a gap in the setup.
@@ -254,6 +320,8 @@ compose_store_images() {
     # channel App Store Connect rejects.
     name="$(printf '%02d' "$number")-$scene.jpg"
     is_selected "$scene" "$SCENE_FILTER" || continue
+    # An image of an earlier run today must not stand in for one that fails now.
+    rm -f "$output/$name"
     screenshot="$EXPORT_DIR/$device_name/$folder/$scene.png"
     # A screenshot that was not captured is reported where that happened.
     [ -f "$screenshot" ] || continue
@@ -263,14 +331,13 @@ compose_store_images() {
       ISSUES=$((ISSUES + 1))
       continue
     fi
-    headline=""
-    if [ -n "$headlines" ] && ! headline="$(plutil -extract "$scene" raw -o - "$headlines" 2>/dev/null)"; then
-      echo "No store image for $scene in $folder: no headline \"$scene\" in $headlines" >&2
+    if ! read_scene_texts "$scene" "$headlines"; then
+      echo "No store image for $scene in $folder: $TEXT_PROBLEM" >&2
       ISSUES=$((ISSUES + 1))
       continue
     fi
-    # The tool says what is wrong with a render it cannot use.
-    if "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" --headline "$headline" \
+    # The tool says what is wrong with a render or a text it cannot use.
+    if "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
       --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR"; then
       COMPOSED=$((COMPOSED + 1))
     else
@@ -332,6 +399,8 @@ boot_simulator() {
 
 # Writes language, region, and keyboard into the shut-down simulator's own preferences file, so
 # the system, its status bar, and its keyboard come up in that language on the next boot.
+# AppleKeyboardsExpanded marks the keyboards as chosen by the person. Without it iOS shows the
+# default set of the language instead, which for Hindi is a Latin keyboard.
 set_simulator_language() {
   local udid="$1" language="$2" region="$3" keyboard="$4" file
   file="$(preferences_dir "$udid")/.GlobalPreferences.plist"
@@ -343,6 +412,46 @@ set_simulator_language() {
   plutil -replace AppleLanguages -json "[\"$language\"]" "$file"
   plutil -replace AppleLocale -string "$region" "$file"
   plutil -replace AppleKeyboards -json "[\"$keyboard\",\"emoji@sw=Emoji\"]" "$file"
+  plutil -replace AppleKeyboardsExpanded -integer 1 "$file"
+}
+
+# Marks every keyboard introduction as seen in the shut-down simulator, so the keyboard comes up
+# as on a phone that has been in use for months.
+skip_keyboard_introductions() {
+  local file introduction
+  file="$(preferences_dir "$1")/$KEYBOARD_DOMAIN.plist"
+  [ -f "$file" ] || plutil -create binary1 "$file"
+  for introduction in "${KEYBOARD_INTRODUCTIONS[@]}"; do
+    plutil -replace "$introduction" -bool true "$file"
+  done
+}
+
+# The introductions the booted simulator counts as seen. iOS adds one the moment it shows it. Fails
+# when they cannot be read, which is not the same as none.
+seen_keyboard_introductions() {
+  xcrun simctl spawn "$1" defaults read "$KEYBOARD_DOMAIN" 2>/dev/null \
+    | awk '/^ *"?[A-Za-z]*(DidShow|Tip|Introduction|Tutorial)[A-Za-z]*"? = 1;/ { print $1 }' | sort
+}
+
+# The language and keyboard the booted simulator really uses, as language|keyboard.
+running_language() {
+  local settings="$WORK_DIR/running-settings.plist"
+  xcrun simctl spawn "$1" defaults export -g - > "$settings" || return 0
+  echo "$(plutil -extract AppleLanguages.0 raw -o - "$settings")|$(plutil -extract AppleKeyboards.0 raw -o - "$settings")"
+}
+
+# Restarts the simulator in a language and checks that it came up in it: a simulator that was still
+# shutting down can write its old settings back over the new ones. A second attempt settles that.
+start_in_language() {
+  local udid="$1" language="$2" region="$3" keyboard="$4" attempt
+  for attempt in 1 2; do
+    shutdown_simulator "$udid"
+    set_simulator_language "$udid" "$language" "$region" "$keyboard"
+    skip_keyboard_introductions "$udid"
+    boot_simulator "$udid"
+    [ "$(running_language "$udid")" = "$language|$keyboard" ] && return 0
+  done
+  return 1
 }
 
 # Sets everything that must look the same in every screenshot of the booted simulator.
@@ -355,27 +464,7 @@ prepare_booted_simulator() {
     --dataNetwork wifi --operatorName ''
   # The text cursor stays on instead of blinking, so every screenshot with an active text field
   # shows it. This is the system's accessibility setting "Prefer Non-Blinking Cursor".
-  # The keyboard's first-use introductions would cover the keyboard in the editor scene:
-  # swipe typing, and typing two scripts on one keyboard, e.g. Hindi and English.
-  # MultilingualKeyboardTip is the two-scripts one; without it a new simulator shows that
-  # introduction in its first run. All at once, because each write takes about 3 seconds, and
-  # each one waited for, so a failed write still ends the run.
-  local setting pid pids=()
-  for setting in "com.apple.Accessibility PrefersNonBlinkingCursorIndicator" \
-    "com.apple.keyboard.preferences MultilingualKeyboardTip" \
-    "com.apple.Preferences DidShowContinuousPathIntroduction" \
-    "com.apple.Preferences DidShowInternationalInfoIntroduction" \
-    "com.apple.Preferences DidShowGestureKeyboardIntroduction" \
-    "com.apple.Preferences DidShowInlineCompletionEducationTip" \
-    "com.apple.Preferences DidShowGenmojiTip"; do
-    # Unquoted on purpose: each entry is a preferences domain and a key.
-    # shellcheck disable=SC2086
-    xcrun simctl spawn "$udid" defaults write $setting -bool true &
-    pids+=("$!")
-  done
-  for pid in "${pids[@]}"; do
-    wait "$pid"
-  done
+  xcrun simctl spawn "$udid" defaults write com.apple.Accessibility PrefersNonBlinkingCursorIndicator -bool true
   # A fresh install per language, so the sample script is seeded in that language.
   xcrun simctl uninstall "$udid" "$BUNDLE_ID" 2>/dev/null || true
   xcrun simctl install "$udid" "$APP_PATH"
@@ -461,6 +550,52 @@ capture_scene() {
   done
 }
 
+# Removes the images of a scene, by the names capture_scene gives them.
+remove_scene() {
+  local displays="$1" folder="$2" scene="$3" spec
+  rm -f "$folder/$scene.png"
+  for spec in $displays; do
+    rm -f "$folder/$scene-${spec%%=*}.png"
+  done
+}
+
+# Launches a scene and captures it. iOS shows each keyboard introduction only once and notes it as
+# seen, so a new note after the capture means the image may show one instead of the keyboard: the
+# scene is taken again, now with the keyboard itself. This also covers an introduction a new iOS
+# release adds or renames, which KEYBOARD_INTRODUCTIONS does not know yet.
+take_scene() {
+  local udid="$1" displays="$2" folder="$3" scene="$4" seen now captured=$CAPTURED issues=$ISSUES attempt known=true
+  seen="$(seen_keyboard_introductions "$udid")" || known=false
+  for attempt in 1 2 3; do
+    CAPTURED=$captured
+    ISSUES=$issues
+    # One scene that fails to launch is reported, not allowed to end a long run.
+    launch_scene "$udid" "$scene" || { ISSUES=$((ISSUES + 1)); return 0; }
+    sleep "$SCENE_SETTLE_SECONDS"
+    # A stopped app would leave the home screen in the image. ScriperKit stops it on a scene
+    # name the app does not know; any crash at launch ends the same way.
+    if ! kill -0 "$LAUNCHED_PID" 2>/dev/null; then
+      echo "Missing $scene: the app stopped after launch. Is \"$scene\" a case of the scene enum?" >&2
+      ISSUES=$((ISSUES + 1))
+      return 0
+    fi
+    capture_scene "$udid" "$displays" "$folder" "$scene"
+    if ! $known || ! now="$(seen_keyboard_introductions "$udid")"; then
+      echo "Check $scene: the simulator did not tell whether iOS showed a keyboard introduction" >&2
+      ISSUES=$((ISSUES + 1))
+      return 0
+    fi
+    [ "$now" = "$seen" ] && return 0
+    echo "Taking $scene again: iOS showed a keyboard introduction, $(comm -13 <(echo "$seen") <(echo "$now") | tr '\n' ' ')"
+    seen="$now"
+    # The image with the introduction must not stay when the next attempt fails. The last one stays,
+    # for the person who checks it.
+    [ "$attempt" -eq 3 ] || remove_scene "$displays" "$folder" "$scene"
+  done
+  echo "Check $scene: iOS kept showing keyboard introductions" >&2
+  ISSUES=$((ISSUES + 1))
+}
+
 run_device() {
   local device_name="$1" device_type="$2" displays="$3"
   local udid locales folder language region keyboard scene support=0
@@ -483,24 +618,17 @@ run_device() {
   while IFS='|' read -r folder language region keyboard <&3; do
     is_selected "$folder" "$LOCALE_FILTER" || continue
     echo "$device_name $folder"
-    shutdown_simulator "$udid"
-    set_simulator_language "$udid" "$language" "$region" "$keyboard"
-    boot_simulator "$udid"
+    # Images in the wrong language are worse than none.
+    if ! start_in_language "$udid" "$language" "$region" "$keyboard"; then
+      echo "Missing $folder: the simulator runs in $(running_language "$udid") instead of $language|$keyboard" >&2
+      ISSUES=$((ISSUES + 1))
+      continue
+    fi
     prepare_booted_simulator "$udid"
     mkdir -p "$EXPORT_DIR/$device_name/$folder"
     for scene in "${SCENES[@]}"; do
       is_selected "$scene" "$SCENE_FILTER" || continue
-      # One scene that fails to launch is reported, not allowed to end a long run.
-      launch_scene "$udid" "$scene" || { ISSUES=$((ISSUES + 1)); continue; }
-      sleep "$SCENE_SETTLE_SECONDS"
-      # A stopped app would leave the home screen in the image. ScriperKit stops it on a scene
-      # name the app does not know; any crash at launch ends the same way.
-      if ! kill -0 "$LAUNCHED_PID" 2>/dev/null; then
-        echo "Missing $scene: the app stopped after launch. Is \"$scene\" a case of the scene enum?" >&2
-        ISSUES=$((ISSUES + 1))
-        continue
-      fi
-      capture_scene "$udid" "$displays" "$EXPORT_DIR/$device_name/$folder" "$scene"
+      take_scene "$udid" "$displays" "$EXPORT_DIR/$device_name/$folder" "$scene"
     done
     compose_store_images "$device_name" "$folder"
   done 3<<< "$locales"

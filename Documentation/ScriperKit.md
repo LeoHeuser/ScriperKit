@@ -13,7 +13,7 @@ Screenshots come from the real app, look identical across languages and runs, an
 | Library | `Sources/ScriperKit`, DEBUG only | `LaunchScene`: the app reads which scene the runner launched it with |
 | Runner | `Scripts/screenshots.sh` | Builds once, drives its own simulators, captures, exports |
 | Simulator info | `Scripts/simulator-info.swift` | Reads languages and device families from the built app, keyboards from the runtime |
-| Store image | `Scripts/store-image.swift` | Sets one screenshot and one headline into a render |
+| Store image | `Scripts/store-image.swift` | Sets one screenshot and its texts into a render |
 | Defaults | `Scripts/defaults.conf` | Devices, store locale names, status bar, timing: the same for every app |
 | App configuration | `screenshots.conf` in the app's project root | Workspace, scheme, scenes, and any default the app overrides |
 
@@ -35,7 +35,7 @@ Without filters, every supported device, store language, and scene runs, one dev
 
 Before the first screenshot, the runner builds the app for Release as well and stops if that fails: a reference to scene code outside `#if DEBUG` fails only there, and would otherwise first show up in the App Store build.
 
-The run ends with the number of screenshots and of images to check, and exits with an error when any image needs a look. Counted as an image to check: a screen that never settled or stayed blank, a scene that failed to launch, an app that stopped after launch, and a device that no installed runtime supports, which is skipped. The app stops on a scene name it does not know, so a typo in `SCENES` is reported instead of exporting the normal launch screen. A filter that matches nothing ends the run with an error, and so does `--locales` with a language the app is not localized in; that error lists the app's store languages.
+The run ends with the number of screenshots and of images to check, and exits with an error when any image needs a look. Counted as an image to check: a screen that never settled or stayed blank, a scene that failed to launch, an app that stopped after launch, and a device that no installed runtime supports, which is skipped. A store language the simulator did not come up in, which is skipped, and a scene in which iOS kept showing keyboard introductions or the simulator did not tell whether it showed one count as well. The app stops on a scene name it does not know, so a typo in `SCENES` is reported instead of exporting the normal launch screen. A filter that matches nothing ends the run with an error, and so does `--locales` with a language the app is not localized in; that error lists the app's store languages.
 
 Simulator.app should stay closed during a run: an attached Simulator window can connect the Mac keyboard and hide the software keyboard.
 
@@ -45,7 +45,7 @@ Simulator.app should stay closed during a run: an attached Simulator window can 
 - **Status bar:** 9:41 local time on Tuesday, January 9 (Apple convention), Wi-Fi with 3 bars, cellular with 4 bars, no carrier name, battery at 100 % and not charging, localized by the system.
 - **System language:** the simulator's own language, region, and keyboard change per store language, not only the app's, because the system draws the status bar, dates, numbers, and the keyboard.
 - **Visible text cursor:** the system's accessibility setting "Prefer Non-Blinking Cursor" is on, so the cursor stays on wherever a text field is active. If the setting ever stopped working, such a scene would be reported as never settled instead of exported without a cursor.
-- **No keyboard introductions:** the keyboard's first-use introductions, such as swipe typing and typing two scripts on one keyboard, are set as already shown.
+- **A keyboard in use for months:** the keyboard's first-use introductions, such as swipe typing and typing two scripts on one keyboard, are set as already seen before the simulator starts. When iOS shows one anyway, for example one a new release added, the runner notices it and takes the scene again, now with the keyboard itself. A scene for which the simulator does not tell is kept and reported.
 - **Fresh app:** the app is installed fresh per store language, so first-launch content is created in that language. All scenes of one language share that install, one launch after the other.
 
 ## Devices
@@ -68,11 +68,13 @@ There is no list of supported languages. A run covers every language the built a
 
 1. **App languages:** every `.lproj` folder of the app bundle except `Base`, plus the development language. Xcode writes these from the app's String Catalogs and localizations, so adding a language in Xcode adds it to the next run.
 2. **Export folders:** each app language is named by the App Store Connect locales it serves, from `STORE_LOCALES` in `defaults.conf`. An app language matches every store locale of that language its own region and script allow: "en" fills en-US, en-GB, en-AU, and en-CA; "pt-PT" fills only pt-PT; "zh-Hans" only zh-Hans. Xcode's "nb" fills the store's "no". A language with no store locale keeps its own code as the folder name. `STORE_LOCALES` names folders only; it never decides what runs.
-3. **System settings:** per store locale, the runner derives the simulator's language, region, and keyboard. The region comes from the store locale, otherwise from the language's most likely region (Italian → Italy, Simplified Chinese → China). The keyboard is the default typing keyboard of that language and region in the simulator's own runtime, so a new iOS release brings its own keyboard names along.
+3. **System settings:** per store locale, the runner derives the simulator's language, region, and keyboard. The region comes from the store locale, otherwise from the language's most likely region (Italian → Italy, Simplified Chinese → China). The keyboard is the default typing keyboard of that language and region in the simulator's own runtime, so a new iOS release brings its own keyboard names along. It is a keyboard in the language's own script and is marked as chosen by the person, because iOS otherwise shows its default set, which for Hindi has Latin keys.
 
 Regional variants of one app language share its text but differ in date, number, and keyboard format, so each gets its own folder.
 
-For each store language the runner shuts the simulator down, writes language, region, and keyboard into that simulator's preferences file, boots it, and installs the app.
+For each store language the runner shuts the simulator down, writes language, region, and keyboard into that simulator's preferences file, boots it, and installs the app. After the boot it reads back which language and keyboard the simulator really runs in. When they differ, it starts the simulator once more, and when they still differ, it skips the language and reports it, so no image is ever exported in the wrong language.
+
+The simulator's keyboard process holds English texts only. The keys and their layout are those of the language, but a text of the keyboard itself, such as an introduction, always appears in English.
 
 ## Export
 
@@ -88,13 +90,13 @@ For each store language the runner shuts the simulator down, writes language, re
 
 ## Store images
 
-A screenshot alone is not a product page image. A store image shows the device in a designed 3D scene with a headline above it. ScriperKit builds it from three parts, so only the screenshot and the headline change per language and the scene is exported once:
+A screenshot alone is not a product page image. A store image shows the device in a designed 3D scene with a headline above it, or with a text per tile. ScriperKit builds it from three parts, so only the screenshot and the texts change per language and the scene is exported once:
 
 | Part | Made by | Changes with |
 |---|---|---|
 | Render | Spline, exported once per scene and device | The design of the scene |
 | Screenshot | The runner, from the real app | Every run and language |
-| Headline | A text file per store language | The language |
+| Texts | A text file per store language | The language |
 
 An app opts in by keeping renders. Without them the run is exactly the one described above.
 
@@ -103,9 +105,11 @@ An app opts in by keeping renders. Without them the run is exactly the one descr
 In the render the screen of the device is one flat magenta surface, the key. `store-image` finds that surface, measures its four edges, bends the screenshot onto it, and draws the headline. It needs no coordinates and knows nothing about the scene:
 
 - **Nothing to layer:** whatever stands in front of the screen in the 3D scene, the Dynamic Island or an object floating before the device, already covers the key in the render. The screenshot only replaces the key that is left, so it lands behind those objects by itself.
+- **Any color in front:** an object before the screen may hold a little magenta, such as a red button. Only pixels right at the edge of the key are mixed with the screenshot, so nothing shines through the object.
 - **Edges, not corners:** the lines are fitted to the straight middle of each edge and ignore the points an object in front pushed out of place, so rounded corners and a covered corner do not matter.
 - **The screen in the middle:** a neighboring device may reach into the frame with a strip of its own screen. Only the key nearest the middle is used; the strip stays as rendered.
-- **Any script:** the headline is set with Core Text, so Arabic and Hebrew are shaped and right-aligned, and a script the headline font does not cover gets a system font. A headline too long for its box in one language is set smaller instead of running into the device.
+- **Any script:** the headline is set with Core Text, so Arabic and Hebrew are shaped and right-aligned, and a script the headline font does not cover gets a system font. A headline too long for its box in one language is set smaller instead of running into the device, and a word too wide for it is never broken in the middle. That includes Korean words with Latin letters or digits, such as "PDF로".
+- **One headline, or a text per tile:** a scene has its headline at the top. A render with room for several texts, such as a grid of tiles, gets a box for each in the configuration, see Several texts in one image.
 
 The store image has the size of the render, so export the render at a size the store accepts. It is written as a JPEG, which is smaller to upload and cannot carry the alpha channel App Store Connect rejects, and its file name starts with the scene's place in `SCENES`, because the store shows a set in the order of its file names. A language folder can be uploaded as it is.
 
@@ -115,7 +119,7 @@ Renders come from Spline. The tool only relies on the key, so these rules are al
 
 - **Screen:** a material of one flat color, `#ff00ff`, with no light, texture, or reflection on it. Any shading turns part of the screen into something that is no longer key.
 - **One camera per scene**, framed on one device, named after the scene.
-- **No text:** headlines are added per language. Text in the render would be the same in every language.
+- **No text:** headlines and the texts of tiles are added per language. Text in the render would be the same in every language.
 - **Export:** one PNG per camera at the store size of the device, such as 1320×2868 for the 6.9" iPhone, named like the scene.
 - Objects before and behind the device, shadows, and a neighboring device at the edge of the frame are all fine.
 
@@ -144,6 +148,31 @@ Only Spline is supported. A render from another tool works when it follows the s
 
 A changed design means exporting the renders again and replacing the files. A new language needs only its headlines file.
 
+### Several texts in one image
+
+A scene that shows a grid of tiles, or any render with room for more than a headline, gets a list of boxes in `screenshots.conf`. A scene with a box there has no headline; every other scene keeps its one at the top.
+
+```sh
+# "<scene>.<text name>|<left> <top> <width> <height> <text size>"
+TEXT_BOXES=(
+  "overview.title|0.10 0.06 0.80 0.09 0.074"
+  "overview.search|0.11 0.62 0.35 0.13 0.057"
+)
+```
+
+All values are shares of the image: left edge, width and text size of its width, top edge and height of its height. The text starts at the top left of its box, at its size or as small as half of it where a language needs that.
+
+In the headlines file the scene then holds its texts by name:
+
+```json
+{ "overview": { "title": "Every page.\nOne place.", "search": "Find it\nby any word" }, "plan": "Plan tomorrow\nin a minute." }
+```
+
+The boxes belong to the render: check them when the camera or the tiles of the scene change. Two limits follow from keeping them this simple:
+
+- A scene has one set of boxes for every device, so its iPhone and iPad renders need the same layout.
+- Typeface, weight and color apply to every text of the app, so a scene cannot mix light and dark tiles.
+
 ### When something is missing
 
 A problem with store images never stops the run, and the screenshots are always exported as before. What happens depends on how far the app is set up:
@@ -152,12 +181,14 @@ A problem with store images never stops the run, and the screenshots are always 
 |---|---|
 | No `Screenshots/Renders` folder | Not set up: screenshots only, no message |
 | No folder for a device in it | That device is not set up: screenshots only, no message |
-| Headline font does not exist | No store images in this run, reported once |
+| Headline font does not exist, a text box names a scene that is not in `SCENES`, or there are text boxes but no headlines folder | No store images in this run, reported once |
 | No render for a scene | No store image for that scene, reported |
-| No headlines file for a language, or no headline for a scene | No store images for that language or scene, reported |
+| No headlines file for a language, or no or an empty headline for a scene | No store images for that language or scene, reported |
+| No or an empty text for one of a scene's boxes, or a text without a box | No store image for that scene in that language, reported |
+| A text does not fit its box at half its size either, or its box reaches out of the image | No store image for that scene in that language, reported |
 | Render without a key-colored screen | No store image for that scene, reported |
 
-Everything reported counts as an image to check, so a run with a gap ends with an error like any other: an incomplete set must not reach the store unnoticed.
+An image that cannot be made also removes the one an earlier run of the day left, so an old image never stands in for it. Everything reported counts as an image to check, so a run with a gap ends with an error like any other: an incomplete set must not reach the store unnoticed.
 
 Devices with several displays, such as iPhone Duo, get no store images.
 
@@ -224,6 +255,7 @@ An app extension that compiles some of the app's files does not link ScriperKit 
 - Languages and device families read from the built app over a list per app or in ScriperKit: Xcode already knows them, so a new language or device family needs no change anywhere else, and no screenshot is ever exported in a language the app does not speak.
 - Keyboards read from the simulator runtime over a fixed table: the runtime is the source of truth for its own keyboard names, which change between iOS releases.
 - A Swift helper for reading plists, JSON, and locale data over shell parsing: Foundation knows likely regions and canonical language codes, and the shell stays a plain sequence of steps.
+- Noticing a keyboard introduction by iOS's own note that it was seen over comparing images: iOS writes the note the moment it shows one, in every language and also for introductions the runner does not know, as long as a release keeps these notes in the same place. When it moves them, `KEYBOARD_DOMAIN` in `Scripts/screenshots.sh` follows.
 - A restart per store language over one boot per device: slower, but the only way to get a localized status bar and keyboard.
 - Devices one after the other over in parallel: parallel simulators slowed each other down so much that a run took no less time, and late frames reached the export.
 - One export folder per day, updated by every run, over a new folder per run: a narrowed run to fix one scene lands next to the rest, so the day's complete set is always in one folder.
@@ -235,6 +267,7 @@ An app extension that compiles some of the app's files does not link ScriperKit 
 - Simulators shared by all apps over one set per app: the app is installed fresh anyway, and each further set costs several gigabytes.
 - A key color in the render over a list of screen coordinates per scene: the render itself says where the screen is and what covers it, so a changed camera or a new scene needs no number changed anywhere.
 - The screenshot and the headline set into an exported render over placing them in Spline: an image cannot be put into a Spline file from the command line, so every language would mean opening the file, replacing five images, and exporting again.
+- Boxes for several texts in the configuration over marking them in the render: a text box marked with a second key color would have to be painted over with the background behind it, which a render does not hold.
 - Renders and headlines in the app's repository over the package or a shared folder: they belong to one app, change with its design and its texts, and a run must be repeatable from a checkout alone.
 - Store images opt in by the renders folder over a switch in the configuration: an app that has none runs as before without knowing the step exists.
 - Store images as JPEG over PNG: a PNG with an alpha channel is rejected by App Store Connect even when every pixel is opaque, and a JPEG at high quality is about a fifth of the size with no visible loss in interface text. The screenshots themselves stay PNG, as the Simulator writes them.
