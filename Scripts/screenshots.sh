@@ -212,6 +212,12 @@ build_simulator_info() {
   build_tool simulator-info
 }
 
+build_home_bar() {
+  $HOME_BAR_HIDDEN || return 0
+  HOME_BAR="$WORK_DIR/home-bar"
+  build_tool home-bar
+}
+
 # Store images are made only for an app that keeps renders, so every other app runs as it always
 # has. A setup that cannot work as a whole, a headline font that is not there, text boxes without
 # any texts, or a text box of an unknown scene, is reported once and switches the step off instead
@@ -301,7 +307,7 @@ read_scene_texts() {
 compose_store_images() {
   local device_name="$1" folder="$2"
   local renders="$RENDERS_DIR/$device_name" output="$EXPORT_DIR/$STORE_FOLDER/$device_name/$folder"
-  local scene screenshot render headlines number=0 name
+  local scene screenshot render headlines number=0 name result
   $STORE_IMAGES && [ -d "$renders" ] || return 0
   # Without a headlines folder the app wants images without text. With one, a language or scene
   # that has no headline is a gap in the setup.
@@ -336,13 +342,13 @@ compose_store_images() {
       ISSUES=$((ISSUES + 1))
       continue
     fi
-    # The tool says what is wrong with a render or a text it cannot use.
-    if "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
-      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR"; then
-      COMPOSED=$((COMPOSED + 1))
-    else
-      ISSUES=$((ISSUES + 1))
-    fi
+    # The tool says what is wrong with a render or a text. 2 means the image is there, but a text
+    # was too long and is smaller than in the other images, which nobody notices in one language.
+    result=0
+    "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
+      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR" --language "$folder" || result=$?
+    [ "$result" -ne 0 ] && [ "$result" -ne 2 ] || COMPOSED=$((COMPOSED + 1))
+    [ "$result" -eq 0 ] || ISSUES=$((ISSUES + 1))
   done
 }
 
@@ -559,12 +565,27 @@ remove_scene() {
   done
 }
 
+# Whether an image of the scene shows the home bar although the app hides it.
+shows_unwanted_home_bar() {
+  local displays="$1" folder="$2" scene="$3" spec
+  $HOME_BAR_HIDDEN || return 1
+  if [ -z "$displays" ]; then
+    [ -f "$folder/$scene.png" ] && "$HOME_BAR" "$folder/$scene.png"
+    return
+  fi
+  for spec in $displays; do
+    [ -f "$folder/$scene-${spec%%=*}.png" ] && "$HOME_BAR" "$folder/$scene-${spec%%=*}.png" && return 0
+  done
+  return 1
+}
+
 # Launches a scene and captures it. iOS shows each keyboard introduction only once and notes it as
 # seen, so a new note after the capture means the image may show one instead of the keyboard: the
 # scene is taken again, now with the keyboard itself. This also covers an introduction a new iOS
-# release adds or renames, which KEYBOARD_INTRODUCTIONS does not know yet.
+# release adds or renames, which KEYBOARD_INTRODUCTIONS does not know yet. A home bar that iOS left
+# on screen is taken again the same way.
 take_scene() {
-  local udid="$1" displays="$2" folder="$3" scene="$4" seen now captured=$CAPTURED issues=$ISSUES attempt known=true
+  local udid="$1" displays="$2" folder="$3" scene="$4" seen now captured=$CAPTURED issues=$ISSUES attempt known=true problem
   seen="$(seen_keyboard_introductions "$udid")" || known=false
   for attempt in 1 2 3; do
     CAPTURED=$captured
@@ -585,14 +606,21 @@ take_scene() {
       ISSUES=$((ISSUES + 1))
       return 0
     fi
-    [ "$now" = "$seen" ] && return 0
-    echo "Taking $scene again: iOS showed a keyboard introduction, $(comm -13 <(echo "$seen") <(echo "$now") | tr '\n' ' ')"
-    seen="$now"
-    # The image with the introduction must not stay when the next attempt fails. The last one stays,
+    if [ "$now" != "$seen" ]; then
+      problem="keyboard introductions"
+      echo "Taking $scene again: iOS showed a keyboard introduction, $(comm -13 <(echo "$seen") <(echo "$now") | tr '\n' ' ')"
+      seen="$now"
+    elif shows_unwanted_home_bar "$displays" "$folder" "$scene"; then
+      problem="the home bar"
+      echo "Taking $scene again: iOS left the home bar on screen"
+    else
+      return 0
+    fi
+    # The image with the problem must not stay when the next attempt fails. The last one stays,
     # for the person who checks it.
     [ "$attempt" -eq 3 ] || remove_scene "$displays" "$folder" "$scene"
   done
-  echo "Check $scene: iOS kept showing keyboard introductions" >&2
+  echo "Check $scene: iOS kept showing $problem" >&2
   ISSUES=$((ISSUES + 1))
 }
 
@@ -642,6 +670,7 @@ main() {
   build_app
   check_release_build
   build_simulator_info
+  build_home_bar
   check_requested_languages
   check_store_images
   EXPORT_DIR="$(make_export_dir)"

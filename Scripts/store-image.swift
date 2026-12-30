@@ -9,12 +9,13 @@
 // Usage:
 //   store-image <render.png> <screenshot.png> <output.jpg | output.png>
 //     [--headline <text>] [--text "<x> <y> <width> <height> <size>|<text>"]…
-//     [--font <file>] [--weight <100…900>] [--color <rrggbb>]
+//     [--font <file>] [--weight <100…900>] [--color <rrggbb>] [--language <code>]
 //   --headline sets its text into the standard box at the top. --text sets one into a box of its
 //   own and may be repeated: left edge, top edge, width, and largest height as shares of the
 //   image, and the text size as a share of the image width.
 //   The output is a JPEG or a PNG by its file name, never with an alpha channel.
-//   Exits 1 when the render holds no key-colored screen, or a text does not fit its box.
+//   Exits 1 when the render holds no key-colored screen, or a text does not fit its box. Exits 2
+//   when the image is written, but a text only fits its box in a smaller size than the others.
 
 import CoreGraphics
 import CoreText
@@ -373,32 +374,40 @@ func keepingKoreanWords(in text: String) -> String {
     return result
 }
 
-/// Draws a text into its box, smaller where it does not fit. Returns `false`, and draws nothing,
-/// when it does not fit at the smallest size either.
-func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor) -> Bool {
+/// Draws a text into its box, smaller where it does not fit. Returns the share of its full size it
+/// was drawn at, or `nil`, and draws nothing, when it does not fit at the smallest size either. The
+/// language picks the shapes of Han characters and their punctuation, which Chinese and Japanese
+/// draw differently.
+func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor, language: String?) -> Double? {
     let width = CGFloat(bitmap.width), height = CGFloat(bitmap.height)
     let boxWidth = width * textBox.width, maxHeight = height * textBox.maxHeight
-    var size = width * textBox.size
-    let smallest = size * textMinimumScale
+    let fullSize = width * textBox.size
+    var size = fullSize
+    let smallest = fullSize * textMinimumScale
     let text = keepingKoreanWords(in: text)
     let parts = unbreakableParts(of: text)
 
     func frame(at size: CGFloat) -> (setter: CTFramesetter, height: CGFloat, fits: Bool) {
-        var lineHeight = CGFloat(textLineHeight)
+        let font = textFont(file: fontFile, weight: weight, size: size)
+        // Every line as high as the headline font sets it. A script it does not cover gets a system
+        // font, which sets Hindi more than a quarter higher and would cost the headline its size.
+        var lineHeight = (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)) * textLineHeight
         var alignment = CTTextAlignment.natural
         let style = withUnsafeBytes(of: &lineHeight) { lineHeightBytes in
             withUnsafeBytes(of: &alignment) { alignmentBytes in
                 CTParagraphStyleCreate([
-                    CTParagraphStyleSetting(spec: .lineHeightMultiple, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
+                    CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
+                    CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
                     CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignmentBytes.baseAddress!)
-                ], 2)
+                ], 3)
             }
         }
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): textFont(file: fontFile, weight: weight, size: size),
+        var attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style
         ]
+        if let language { attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = language }
         let string = NSAttributedString(string: text, attributes: attributes)
         let setter = CTFramesetterCreateWithAttributedString(string)
         let fit = CTFramesetterSuggestFrameSizeWithConstraints(
@@ -419,7 +428,7 @@ func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFi
         size *= textShrinkStep
         fitted = frame(at: size)
     }
-    guard fitted.fits else { return false }
+    guard fitted.fits else { return nil }
     let box = CGRect(
         x: width * textBox.x, y: height - height * textBox.y - fitted.height,
         width: boxWidth, height: fitted.height
@@ -427,7 +436,7 @@ func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFi
     bitmap.withContext { context in
         CTFrameDraw(CTFramesetterCreateFrame(fitted.setter, CFRange(), CGPath(rect: box, transform: nil), nil), context)
     }
-    return true
+    return size / fullSize
 }
 
 // MARK: - Run
@@ -447,7 +456,7 @@ func fail(_ message: String, code: Int32) -> Never {
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var options: [String: String] = [:]
-let knownOptions = ["--headline", "--text", "--font", "--weight", "--color"]
+let knownOptions = ["--headline", "--text", "--font", "--weight", "--color", "--language"]
 /// The values of --text, the only option that may be repeated.
 var boxedTexts: [String] = []
 while let index = arguments.firstIndex(where: { $0.hasPrefix("--") }) {
@@ -462,7 +471,7 @@ while let index = arguments.firstIndex(where: { $0.hasPrefix("--") }) {
     arguments.removeSubrange(index...(index + 1))
 }
 guard arguments.count == 3 else {
-    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--text \"<x> <y> <width> <height> <size>|<text>\"]… [--font <file>] [--weight <100…900>] [--color <rrggbb>]", code: 64)
+    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--text \"<x> <y> <width> <height> <size>|<text>\"]… [--font <file>] [--weight <100…900>] [--color <rrggbb>] [--language <code>]", code: 64)
 }
 guard let renderImage = loadImage(arguments[0]) else { fail("Cannot read \(arguments[0])", code: 66) }
 guard let screenshot = loadImage(arguments[1]) else { fail("Cannot read \(arguments[1])", code: 66) }
@@ -479,9 +488,14 @@ for boxedText in boxedTexts {
     texts.append((box, String(parts[1])))
 }
 let ink = options["color"].flatMap(color(fromHex:)) ?? CGColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
+var smallerTexts: [String] = []
 for (box, text) in texts where !text.isEmpty {
-    guard draw(text, in: box, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink) else {
+    guard let scale = draw(text, in: box, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink, language: options["language"]) else {
         fail("\"\(text)\" does not fit its box in \(arguments[2])", code: 1)
     }
+    if scale < 1 { smallerTexts.append("\"\(text)\" at \(Int((scale * 100).rounded())) %") }
 }
 guard let result = output.opaqueImage, save(result, to: arguments[2]) else { fail("Cannot write \(arguments[2])", code: 73) }
+if !smallerTexts.isEmpty {
+    fail("Check \(arguments[2]): too long for its box and set smaller: \(smallerTexts.joined(separator: ", "))", code: 2)
+}
