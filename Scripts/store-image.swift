@@ -388,18 +388,22 @@ func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFi
     let parts = unbreakableParts(of: text)
 
     func frame(at size: CGFloat) -> (setter: CTFramesetter, height: CGFloat, fits: Bool) {
-        var lineHeight = CGFloat(textLineHeight)
+        let font = textFont(file: fontFile, weight: weight, size: size)
+        // Every line as high as the headline font sets it. A script it does not cover gets a system
+        // font, which sets Hindi more than a quarter higher and would cost the headline its size.
+        var lineHeight = (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)) * textLineHeight
         var alignment = CTTextAlignment.natural
         let style = withUnsafeBytes(of: &lineHeight) { lineHeightBytes in
             withUnsafeBytes(of: &alignment) { alignmentBytes in
                 CTParagraphStyleCreate([
-                    CTParagraphStyleSetting(spec: .lineHeightMultiple, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
+                    CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
+                    CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: lineHeightBytes.baseAddress!),
                     CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignmentBytes.baseAddress!)
-                ], 2)
+                ], 3)
             }
         }
         var attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): textFont(file: fontFile, weight: weight, size: size),
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style
         ]
