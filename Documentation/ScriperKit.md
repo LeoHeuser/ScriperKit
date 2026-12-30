@@ -13,6 +13,7 @@ Screenshots come from the real app, look identical across languages and runs, an
 | Library | `Sources/ScriperKit`, DEBUG only | `LaunchScene`: the app reads which scene the runner launched it with |
 | Runner | `Scripts/screenshots.sh` | Builds once, drives its own simulators, captures, exports |
 | Simulator info | `Scripts/simulator-info.swift` | Reads languages and device families from the built app, keyboards from the runtime |
+| Home bar | `Scripts/home-bar.swift` | Finds a home bar that iOS left in a screenshot |
 | Store image | `Scripts/store-image.swift` | Sets one screenshot and its texts into a render |
 | Defaults | `Scripts/defaults.conf` | Devices, store locale names, status bar, timing: the same for every app |
 | App configuration | `screenshots.conf` in the app's project root | Workspace, scheme, scenes, and any default the app overrides |
@@ -35,7 +36,7 @@ Without filters, every supported device, store language, and scene runs, one dev
 
 Before the first screenshot, the runner builds the app for Release as well and stops if that fails: a reference to scene code outside `#if DEBUG` fails only there, and would otherwise first show up in the App Store build.
 
-The run ends with the number of screenshots and of images to check, and exits with an error when any image needs a look. Counted as an image to check: a screen that never settled or stayed blank, a scene that failed to launch, an app that stopped after launch, and a device that no installed runtime supports, which is skipped. A store language the simulator did not come up in, which is skipped, and a scene in which iOS kept showing keyboard introductions or the simulator did not tell whether it showed one count as well, and so does a store image whose text was too long for its box. The app stops on a scene name it does not know, so a typo in `SCENES` is reported instead of exporting the normal launch screen. A filter that matches nothing ends the run with an error, and so does `--locales` with a language the app is not localized in; that error lists the app's store languages.
+The run ends with the number of screenshots and of images to check, and exits with an error when any image needs a look. Counted as an image to check: a screen that never settled or stayed blank, a scene that failed to launch, an app that stopped after launch, and a device that no installed runtime supports, which is skipped. A store language the simulator did not come up in, which is skipped, and a scene in which iOS kept showing keyboard introductions or the simulator did not tell whether it showed one count as well, and so do a scene that kept the home bar although the app hides it and a store image whose text was too long for its box. The app stops on a scene name it does not know, so a typo in `SCENES` is reported instead of exporting the normal launch screen. A filter that matches nothing ends the run with an error, and so does `--locales` with a language the app is not localized in; that error lists the app's store languages.
 
 Simulator.app should stay closed during a run: an attached Simulator window can connect the Mac keyboard and hide the software keyboard.
 
@@ -46,6 +47,7 @@ Simulator.app should stay closed during a run: an attached Simulator window can 
 - **System language:** the simulator's own language, region, and keyboard change per store language, not only the app's, because the system draws the status bar, dates, numbers, and the keyboard.
 - **Visible text cursor:** the system's accessibility setting "Prefer Non-Blinking Cursor" is on, so the cursor stays on wherever a text field is active. If the setting ever stopped working, such a scene would be reported as never settled instead of exported without a cursor.
 - **A keyboard in use for months:** the keyboard's first-use introductions, such as swipe typing and typing two scripts on one keyboard, are set as already seen before the simulator starts. When iOS shows one anyway, for example one a new release added, the runner notices it and takes the scene again, now with the keyboard itself. A scene for which the simulator does not tell is kept and reported.
+- **No leftover home bar:** iOS takes the home bar away a moment after launch in an app that shows none, such as a full-screen camera, but now and then leaves it on screen. With `HOME_BAR_HIDDEN=true` in `screenshots.conf` the runner finds it in the image and takes the scene again, up to three times in all; a scene that still shows it is kept and reported. The default is `false`, for apps that show the bar anyway.
 - **Fresh app:** the app is installed fresh per store language, so first-launch content is created in that language. All scenes of one language share that install, one launch after the other.
 
 ## Devices
@@ -256,6 +258,7 @@ An app extension that compiles some of the app's files does not link ScriperKit 
 - Keyboards read from the simulator runtime over a fixed table: the runtime is the source of truth for its own keyboard names, which change between iOS releases.
 - A Swift helper for reading plists, JSON, and locale data over shell parsing: Foundation knows likely regions and canonical language codes, and the shell stays a plain sequence of steps.
 - Noticing a keyboard introduction by iOS's own note that it was seen over comparing images: iOS writes the note the moment it shows one, in every language and also for introductions the runner does not know, as long as a release keeps these notes in the same place. When it moves them, `KEYBOARD_DOMAIN` in `Scripts/screenshots.sh` follows.
+- Finding the home bar in the image over hiding it in the app: SwiftUI's `persistentSystemOverlays(.hidden)` is only a wish, and iOS still left the bar on screen with it.
 - A restart per store language over one boot per device: slower, but the only way to get a localized status bar and keyboard.
 - Devices one after the other over in parallel: parallel simulators slowed each other down so much that a run took no less time, and late frames reached the export.
 - One export folder per day, updated by every run, over a new folder per run: a narrowed run to fix one scene lands next to the rest, so the day's complete set is always in one folder.
