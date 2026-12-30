@@ -301,7 +301,7 @@ read_scene_texts() {
 compose_store_images() {
   local device_name="$1" folder="$2"
   local renders="$RENDERS_DIR/$device_name" output="$EXPORT_DIR/$STORE_FOLDER/$device_name/$folder"
-  local scene screenshot render headlines number=0 name
+  local scene screenshot render headlines number=0 name result
   $STORE_IMAGES && [ -d "$renders" ] || return 0
   # Without a headlines folder the app wants images without text. With one, a language or scene
   # that has no headline is a gap in the setup.
@@ -336,13 +336,13 @@ compose_store_images() {
       ISSUES=$((ISSUES + 1))
       continue
     fi
-    # The tool says what is wrong with a render or a text it cannot use.
-    if "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
-      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR" --language "$folder"; then
-      COMPOSED=$((COMPOSED + 1))
-    else
-      ISSUES=$((ISSUES + 1))
-    fi
+    # The tool says what is wrong with a render or a text. 2 means the image is there, but a text
+    # was too long and is smaller than in the other images, which nobody notices in one language.
+    result=0
+    "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
+      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR" --language "$folder" || result=$?
+    [ "$result" -ne 0 ] && [ "$result" -ne 2 ] || COMPOSED=$((COMPOSED + 1))
+    [ "$result" -eq 0 ] || ISSUES=$((ISSUES + 1))
   done
 }
 
