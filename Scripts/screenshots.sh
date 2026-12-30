@@ -338,7 +338,7 @@ compose_store_images() {
     fi
     # The tool says what is wrong with a render or a text it cannot use.
     if "$STORE_IMAGE" "$render" "$screenshot" "$output/$name" ${SCENE_TEXTS[@]+"${SCENE_TEXTS[@]}"} \
-      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR"; then
+      --font "$HEADLINE_FONT" --weight "$HEADLINE_WEIGHT" --color "$HEADLINE_COLOR" --language "$folder"; then
       COMPOSED=$((COMPOSED + 1))
     else
       ISSUES=$((ISSUES + 1))

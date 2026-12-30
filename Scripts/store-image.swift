@@ -9,7 +9,7 @@
 // Usage:
 //   store-image <render.png> <screenshot.png> <output.jpg | output.png>
 //     [--headline <text>] [--text "<x> <y> <width> <height> <size>|<text>"]…
-//     [--font <file>] [--weight <100…900>] [--color <rrggbb>]
+//     [--font <file>] [--weight <100…900>] [--color <rrggbb>] [--language <code>]
 //   --headline sets its text into the standard box at the top. --text sets one into a box of its
 //   own and may be repeated: left edge, top edge, width, and largest height as shares of the
 //   image, and the text size as a share of the image width.
@@ -374,8 +374,9 @@ func keepingKoreanWords(in text: String) -> String {
 }
 
 /// Draws a text into its box, smaller where it does not fit. Returns `false`, and draws nothing,
-/// when it does not fit at the smallest size either.
-func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor) -> Bool {
+/// when it does not fit at the smallest size either. The language picks the shapes of Han
+/// characters and their punctuation, which Chinese and Japanese draw differently.
+func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFile: String?, weight: Double, color: CGColor, language: String?) -> Bool {
     let width = CGFloat(bitmap.width), height = CGFloat(bitmap.height)
     let boxWidth = width * textBox.width, maxHeight = height * textBox.maxHeight
     var size = width * textBox.size
@@ -394,11 +395,12 @@ func draw(_ text: String, in textBox: TextBox, into bitmap: inout Bitmap, fontFi
                 ], 2)
             }
         }
-        let attributes: [NSAttributedString.Key: Any] = [
+        var attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): textFont(file: fontFile, weight: weight, size: size),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
             NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style
         ]
+        if let language { attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = language }
         let string = NSAttributedString(string: text, attributes: attributes)
         let setter = CTFramesetterCreateWithAttributedString(string)
         let fit = CTFramesetterSuggestFrameSizeWithConstraints(
@@ -447,7 +449,7 @@ func fail(_ message: String, code: Int32) -> Never {
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 var options: [String: String] = [:]
-let knownOptions = ["--headline", "--text", "--font", "--weight", "--color"]
+let knownOptions = ["--headline", "--text", "--font", "--weight", "--color", "--language"]
 /// The values of --text, the only option that may be repeated.
 var boxedTexts: [String] = []
 while let index = arguments.firstIndex(where: { $0.hasPrefix("--") }) {
@@ -462,7 +464,7 @@ while let index = arguments.firstIndex(where: { $0.hasPrefix("--") }) {
     arguments.removeSubrange(index...(index + 1))
 }
 guard arguments.count == 3 else {
-    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--text \"<x> <y> <width> <height> <size>|<text>\"]… [--font <file>] [--weight <100…900>] [--color <rrggbb>]", code: 64)
+    fail("Usage: store-image <render.png> <screenshot.png> <output.jpg | output.png> [--headline <text>] [--text \"<x> <y> <width> <height> <size>|<text>\"]… [--font <file>] [--weight <100…900>] [--color <rrggbb>] [--language <code>]", code: 64)
 }
 guard let renderImage = loadImage(arguments[0]) else { fail("Cannot read \(arguments[0])", code: 66) }
 guard let screenshot = loadImage(arguments[1]) else { fail("Cannot read \(arguments[1])", code: 66) }
@@ -480,7 +482,7 @@ for boxedText in boxedTexts {
 }
 let ink = options["color"].flatMap(color(fromHex:)) ?? CGColor(srgbRed: 0.07, green: 0.07, blue: 0.09, alpha: 1)
 for (box, text) in texts where !text.isEmpty {
-    guard draw(text, in: box, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink) else {
+    guard draw(text, in: box, into: &output, fontFile: options["font"], weight: Double(options["weight"] ?? "") ?? 700, color: ink, language: options["language"]) else {
         fail("\"\(text)\" does not fit its box in \(arguments[2])", code: 1)
     }
 }
